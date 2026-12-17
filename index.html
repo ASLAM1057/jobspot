@@ -216,8 +216,8 @@ const EMAILJS_CONFIG = {
   publicKey:"YOUR_EMAILJS_PUBLIC_KEY"
 };
 const SUPABASE_CONFIG = {
-  url:"https://YOUR_PROJECT_ID.supabase.co",
-  anonKey:"YOUR_SUPABASE_ANON_KEY",
+  url:"https://dprjidwjmcosorezmrih.supabase.co",
+  anonKey:"sb_publishable_5X5Kn2Sxx65WeodFPhqnIA_qNJkeLiT",
   bucket:"testimonials"
 };
 const SUPABASE_TABLE="testimonials";
@@ -531,31 +531,34 @@ function testimonialsPage(){
   </div>`;
 }
 
-const LS_T="jobspot_testimonials", LS_F="jobspot_feedback";
-const lsGet=k=>{try{return JSON.parse(localStorage.getItem(k))||[]}catch(e){return[]}};
-const lsSet=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));return true}catch(e){return false}};
-const compressImage=file=>new Promise((res,rej)=>{
+const compressToBlob=file=>new Promise((res,rej)=>{
   const r=new FileReader();
   r.onerror=rej;
   r.onload=()=>{const img=new Image();img.onerror=rej;img.onload=()=>{
-    const s=Math.min(1,700/Math.max(img.width,img.height));
+    const s=Math.min(1,900/Math.max(img.width,img.height));
     const c=document.createElement("canvas");c.width=Math.round(img.width*s);c.height=Math.round(img.height*s);
     c.getContext("2d").drawImage(img,0,0,c.width,c.height);
-    res(c.toDataURL("image/jpeg",.8));
+    c.toBlob(b=>b?res(b):rej(new Error("Gagal kompres foto")),"image/jpeg",.82);
   };img.src=r.result;};
   r.readAsDataURL(file);
 });
 
 function renderTestimonials(items){
   if(!items.length) return `<div class="testimonial-message">Belum ada testimoni. Jadilah yang pertama berbagi pengalaman.</div>`;
-  return items.map(item=>`<article class="testimonial-card"><img src="${esc(item.photo)}" alt="Foto dari ${esc(item.name||"pengunjung JobSpot")}" loading="lazy">
+  return items.map(item=>`<article class="testimonial-card"><img src="${esc(item.photo_url)}" alt="Foto dari ${esc(item.name||"pengunjung JobSpot")}" loading="lazy">
     <div class="testimonial-copy"><h3>${esc(item.name||"Pengunjung JobSpot")}</h3>
     <p>${esc(item.comment)}</p><time class="testimonial-date" datetime="${esc(item.created_at)}">${new Date(item.created_at).toLocaleDateString("id-ID",{day:"numeric",month:"short",year:"numeric"})}</time></div></article>`).join("");
 }
 
-function loadTestimonials(){
+async function loadTestimonials(){
   const list=$("testimonials-list");
-  if(list) list.innerHTML=renderTestimonials(lsGet(LS_T).slice().reverse());
+  if(!list||!supabaseClient) return;
+  const run=++testimonialLoadRun;
+  list.innerHTML=`<div class="testimonial-message">Memuat testimoni...</div>`;
+  const {data,error}=await supabaseClient.from("testimonials").select("*").order("created_at",{ascending:false});
+  if(run!==testimonialLoadRun) return;
+  if(error){console.error(error);list.innerHTML=`<div class="testimonial-message">Gagal memuat testimoni.</div>`;return;}
+  list.innerHTML=renderTestimonials(data||[]);
 }
 
 async function submitTestimonial(){
@@ -564,34 +567,34 @@ async function submitTestimonial(){
   const status=$("testimonial-status"), button=form.querySelector('[type="submit"]');
   const photo=form.elements.photo.files[0];
   const comment=form.elements.comment.value.trim();
-  if(comment.length<2){
-    status.textContent="Komentar minimal 2 karakter.";
-    status.classList.add("error");
-    form.elements.comment.focus();
-    return;
-  }
+  if(comment.length<2){status.textContent="Komentar minimal 2 karakter.";status.classList.add("error");form.elements.comment.focus();return;}
   if(!photo||!["image/jpeg","image/png","image/webp"].includes(photo.type)||photo.size>5*1024*1024){
-    status.textContent="Pilih foto JPG, PNG, atau WEBP dengan ukuran maksimal 5 MB.";
-    status.classList.add("error");
-    return;
+    status.textContent="Pilih foto JPG, PNG, atau WEBP dengan ukuran maksimal 5 MB.";status.classList.add("error");return;
   }
   testimonialSubmitting=true;
   button.disabled=true;
   status.classList.remove("error");
-  status.textContent="Mengirim testimoni...";
+  status.textContent="Mengunggah testimoni...";
   try{
-    const dataUrl=await compressImage(photo);
-    const items=lsGet(LS_T);
-    items.push({name:form.elements.name.value.trim()||"Pengunjung JobSpot",comment,photo:dataUrl,created_at:new Date().toISOString()});
-    if(!lsSet(LS_T,items)) throw new Error("Penyimpanan penuh");
+    const blob=await compressToBlob(photo);
+    const fileName=`${Date.now()}-${Math.random().toString(36).slice(2,8)}.jpg`;
+    const {error:upErr}=await supabaseClient.storage.from(SUPABASE_CONFIG.bucket).upload(fileName,blob,{contentType:"image/jpeg"});
+    if(upErr) throw upErr;
+    const {data:pub}=supabaseClient.storage.from(SUPABASE_CONFIG.bucket).getPublicUrl(fileName);
+    const {error:dbErr}=await supabaseClient.from("testimonials").insert({
+      name:form.elements.name.value.trim()||"Pengunjung JobSpot",
+      comment,
+      photo_url:pub.publicUrl
+    });
+    if(dbErr) throw dbErr;
     form.reset();
-    status.textContent="Terima kasih! Testimonimu sudah tampil di bagian paling bawah halaman.";
+    status.textContent="Terima kasih! Testimonimu sudah tampil untuk semua pengunjung.";
     loadTestimonials();
     const t=$("testi-bottom");
     if(t) t.scrollIntoView({behavior:"smooth",block:"start"});
   }catch(error){
     console.error("Gagal mengirim testimoni:",error);
-    status.textContent="Testimoni belum berhasil dikirim. Coba foto yang lebih kecil.";
+    status.textContent="Testimoni belum berhasil dikirim. Pastikan koneksi stabil dan coba lagi.";
     status.classList.add("error");
   }finally{
     testimonialSubmitting=false;
@@ -599,32 +602,55 @@ async function submitTestimonial(){
   }
 }
 
-function submitFeedback(){
+async function submitFeedback(){
   if(feedbackSubmitting||!feedbackForm.reportValidity()) return;
+  const status=$("feedback-status"), button=feedbackForm.querySelector('[type="submit"]');
   const values=Object.fromEntries(new FormData(feedbackForm));
-  const items=lsGet(LS_F);
-  items.push({nama:values.nama||"Pengunjung JobSpot",kategori:values.kategori,pesan:values.pesan,created_at:new Date().toISOString()});
-  if(!lsSet(LS_F,items)){
-    $("feedback-status").textContent="Masukan gagal disimpan. Coba lagi.";
-    return;
+  feedbackSubmitting=true;
+  button.disabled=true;
+  status.textContent="Mengirim masukan...";
+  try{
+    const {error}=await supabaseClient.from("feedback").insert({
+      nama:values.nama.trim()||"Pengunjung JobSpot",
+      kategori:values.kategori,
+      pesan:values.pesan.trim()
+    });
+    if(error) throw error;
+    feedbackForm.reset();
+    feedbackSent=true;
+    router();
+  }catch(error){
+    console.error("Gagal kirim kritik:",error);
+    status.textContent="Masukan gagal dikirim. Coba lagi.";
+  }finally{
+    feedbackSubmitting=false;
+    if(button.isConnected) button.disabled=false;
   }
-  feedbackForm.reset();
-  feedbackSent=true;
-  router();
 }
 
 function feedbackListPage(){
-  const items=lsGet(LS_F).slice().reverse();
+  setTimeout(loadFeedbackList,0);
   return `<div class="container feedback-page" style="max-width:1080px"><div class="page feedback-intro">
     <div class="crumb"><a href="#/">Home</a> / Daftar Kritik &amp; Saran</div>
     <h1>Kritik &amp; Saran Pengunjung</h1></div>
-    <div class="cards">${items.length?items.map(i=>`<article class="card fb-item">
-      <span class="tag" style="margin-bottom:10px">${esc(i.kategori)}</span>
-      <h3>${esc(i.nama)}</h3><p>${esc(i.pesan)}</p>
-      <div class="co">${tgl(i.created_at)}</div></article>`).join(""):`<div class="testimonial-message">Belum ada kritik dan saran.</div>`}</div>
+    <div class="cards" id="feedback-list-grid"><div class="testimonial-message">Memuat kritik &amp; saran...</div></div>
     <div class="connect-actions" style="max-width:360px"><a class="btn" href="#/feedback">Tulis Kritik &amp; Saran</a></div></div>`;
 }
 
+async function loadFeedbackList(){
+  const grid=$("feedback-list-grid");
+  if(!grid||!supabaseClient) return;
+  const {data,error}=await supabaseClient.from("feedback").select("*").order("created_at",{ascending:false});
+  if(error||!data||!data.length){
+    grid.innerHTML=`<div class="testimonial-message">${error?"Gagal memuat data.":"Belum ada kritik dan saran."}</div>`;
+    return;
+  }
+  grid.innerHTML=data.map(i=>`<article class="card fb-item">
+    <span class="tag" style="margin-bottom:10px">${esc(i.kategori)}</span>
+    <h3>${esc(i.nama)}</h3><p>${esc(i.pesan)}</p>
+    <div class="co">${tgl(i.created_at)}</div></article>`).join("");
+}
+  
 function router(){
   const path=location.hash.replace(/^#\/?/,"");
   const sa=studentAktif().length>0;
